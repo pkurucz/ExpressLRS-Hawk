@@ -87,6 +87,7 @@ private:
 
     void SetDioIrqParams(uint8_t dio);
     void SetDioAsRfSwitch();
+    void SetHfTxDio(bool active, SX12XX_Radio_Number_t radioNumber);
     void CorrectRegisterForSF6(uint8_t sf, SX12XX_Radio_Number_t radioNumber);
 
     uint32_t GetIrqStatus(SX12XX_Radio_Number_t radioNumber);
@@ -106,5 +107,6 @@ private:
 
     uint16_t WriteRegMem32(uint32_t address, const uint32_t *buffer, uint8_t length, SX12XX_Radio_Number_t radioNumber);
     uint16_t LoadPatchRAM(SX12XX_Radio_Number_t radioNumber);
+    bool VerifyPatchRAM(SX12XX_Radio_Number_t radioNumber);
     uint16_t EnablePatchRAM();
 };

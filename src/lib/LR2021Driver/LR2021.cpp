@@ -112,9 +112,6 @@ bool LR2021Driver::Begin(const uint32_t lowBandFreq, const uint32_t highBandFreq
         return false;
     }
 
-    CHECK("LOAD_PATCH_RAM", LoadPatchRAM(SX12XX_Radio_1));
-    if (GPIO_PIN_NSS_2 != UNDEF_PIN) CHECK("LOAD_PATCH_RAM", LoadPatchRAM(SX12XX_Radio_2));
-
     // Clear Errors
     CHECK("LR2021_SYSTEM_CLEAR_ERRORS_OC", hal.WriteCommand(LR2021_SYSTEM_CLEAR_ERRORS_OC, SX12XX_Radio_All)); // Remove later?  Might not be required???
 
@@ -127,6 +124,25 @@ bool LR2021Driver::Begin(const uint32_t lowBandFreq, const uint32_t highBandFreq
         const uint8_t tcxoMode[] {tcxo_volts, (uint8_t)(tcxo_delay >> 24), (uint8_t)(tcxo_delay >> 16), (uint8_t)(tcxo_delay >> 8), (uint8_t)tcxo_delay};
         CHECK("LR2021_SYSTEM_SET_TCXO_MODE_OC", hal.WriteCommand(LR2021_SYSTEM_SET_TCXO_MODE_OC, tcxoMode, sizeof(tcxoMode), SX12XX_Radio_All));
     }
+
+#if !defined(DEBUG_TX_FIXED_FREQ)
+    // Activate PRAM only after standby and TCXO setup.
+    CHECK("LR2021_LOAD_PATCH_RAM_OC", LoadPatchRAM(SX12XX_Radio_1));
+    if (!VerifyPatchRAM(SX12XX_Radio_1))
+    {
+        hal.end();
+        return false;
+    }
+    if (GPIO_PIN_NSS_2 != UNDEF_PIN)
+    {
+        CHECK("LR2021_LOAD_PATCH_RAM_OC_2", LoadPatchRAM(SX12XX_Radio_2));
+        if (!VerifyPatchRAM(SX12XX_Radio_2))
+        {
+            hal.end();
+            return false;
+        }
+    }
+#endif
 
     // 6.3.7 SetRxTxFallbackMode
     constexpr uint8_t FBbuf = LR2021_RADIO_FALLBACK_FS;
@@ -254,6 +270,7 @@ void LR2021Driver::Config(const uint8_t bw, const uint8_t sf, const uint8_t cr, 
     ClearIrqStatus(radioNumber);
     CHECK("LR2021_SYSTEM_CLEAR_RX_FIFO_OC", hal.WriteCommand(LR2021_SYSTEM_CLEAR_RX_FIFO_OC, radioNumber));
     CHECK("LR2021_SYSTEM_CLEAR_TX_FIFO_OC", hal.WriteCommand(LR2021_SYSTEM_CLEAR_TX_FIFO_OC, radioNumber));
+
 }
 
 void LR2021Driver::ConfigModParamsLoRa(const uint8_t bw, const uint8_t sf, const uint8_t cr, const SX12XX_Radio_Number_t radioNumber)
@@ -268,6 +285,9 @@ void LR2021Driver::ConfigModParamsLoRa(const uint8_t bw, const uint8_t sf, const
         static_cast<uint8_t>(cr << 4),
     };
     CHECK("LR2021_RADIO_SET_LORA_MODULATION_PARAM_OC", hal.WriteCommand(LR2021_RADIO_SET_LORA_MODULATION_PARAM_OC, buf, sizeof(buf), radioNumber));
+
+    constexpr uint8_t syncWord = 0x12;
+    CHECK("LR2021_RADIO_SET_LORA_SYNCWORD_OC", hal.WriteCommand(LR2021_RADIO_SET_LORA_SYNCWORD_OC, &syncWord, sizeof(syncWord), radioNumber));
 
     if (radioNumber & SX12XX_Radio_1 && radio1isSubGHz)
     {
@@ -423,10 +443,10 @@ void LR2021Driver::SetDioAsRfSwitch()
      *  7  | 0
      *  6  | 0
      *  5  | 0
-     *  4  | 2.4 TX
-     *  3  | 2.4 RX
-     *  2  | SubG TX
-     *  1  | SubG RX
+     *  4  | 2.4 TX enable (DIO8)
+     *  3  | 2.4 RX enable (DIO5)
+     *  2  | SubG TX (DIO6)
+     *  1  | SubG RX (unused on 2.4-GHz target)
      *  0  | Standby
      */
     constexpr uint8_t default_rfsw_ctrl[] {
@@ -449,13 +469,46 @@ void LR2021Driver::SetDioAsRfSwitch()
             switchbuf[1] = 0x10; // IRQ, SLEEP PullNone
             CHECK("LR2021_SYSTEM_SET_DIO_FUNCTION_OC", hal.WriteCommand(LR2021_SYSTEM_SET_DIO_FUNCTION_OC, switchbuf, sizeof(switchbuf), SX12XX_Radio_All));
             SetDioIrqParams(i);
+        } else if (i == 8 && pinConfig == 0x10) {
+            // Keep the 2.4 GHz PA enable under explicit driver control. On the
+            // G-NiceRF LR2021 module, RF-switch mode does not assert DIO8 in TX.
+            switchbuf[1] = 0x52; // GPIO output low, sleep pull-up
+            CHECK("LR2021_SYSTEM_SET_DIO_FUNCTION_OC", hal.WriteCommand(LR2021_SYSTEM_SET_DIO_FUNCTION_OC, switchbuf, sizeof(switchbuf), SX12XX_Radio_All));
         } else {
             // Set DIO as RF output, and set the RF state(s) for the DIO
-            switchbuf[1] = i == 5 ? 0x22 : 0x23; // RF switch on DIO, SLEEP PullAuto (except DIO5 which *must* be PullUp)
+            switchbuf[1] = 0x22; // mLRS/vendor mapping: RF switch on DIO, SLEEP PullUp
             CHECK("LR2021_SYSTEM_SET_DIO_FUNCTION_OC", hal.WriteCommand(LR2021_SYSTEM_SET_DIO_FUNCTION_OC, switchbuf, sizeof(switchbuf), SX12XX_Radio_All));
             switchbuf[1] = pinConfig;
             CHECK("LR2021_SYSTEM_SET_DIO_RF_SWITCH_CFG_OC", hal.WriteCommand(LR2021_SYSTEM_SET_DIO_RF_SWITCH_CFG_OC, switchbuf, sizeof(switchbuf), SX12XX_Radio_All));
         }
+    }
+}
+
+void LR2021Driver::SetHfTxDio(const bool active, const SX12XX_Radio_Number_t radioNumber)
+{
+    const uint8_t pinConfig = LR1121_RFSW_CTRL ? LR1121_RFSW_CTRL[8 - 5] : 0x10;
+    if (pinConfig != 0x10)
+    {
+        return;
+    }
+
+    const auto setDio = [&](const bool enabled, const SX12XX_Radio_Number_t number) {
+        const uint8_t switchbuf[] {8, static_cast<uint8_t>(enabled ? 0x62 : 0x52)};
+        CHECK("LR2021_SYSTEM_SET_DIO_FUNCTION_OC", hal.WriteCommand(LR2021_SYSTEM_SET_DIO_FUNCTION_OC, switchbuf, sizeof(switchbuf), number));
+    };
+
+    if (radioNumber == SX12XX_Radio_All && GPIO_PIN_NSS_2 != UNDEF_PIN)
+    {
+        setDio(active && !radio1isSubGHz, SX12XX_Radio_1);
+        setDio(active && !radio2isSubGHz, SX12XX_Radio_2);
+    }
+    else if (radioNumber == SX12XX_Radio_2)
+    {
+        setDio(active && !radio2isSubGHz, SX12XX_Radio_2);
+    }
+    else
+    {
+        setDio(active && !radio1isSubGHz, radioNumber == SX12XX_Radio_All ? SX12XX_Radio_All : SX12XX_Radio_1);
     }
 }
 
@@ -577,6 +630,7 @@ void ICACHE_RAM_ATTR LR2021Driver::SetPaConfig(const bool isSubGHz, const SX12XX
 void LR2021Driver::SetMode(const lr20xx_RadioOperatingModes_t OPmode, const SX12XX_Radio_Number_t radioNumber)
 {
     WORD_ALIGNED_ATTR uint8_t buf[5] = {0};
+    SetHfTxDio(OPmode == LR2021_MODE_TX, radioNumber);
 
     switch (OPmode)
     {
@@ -604,12 +658,25 @@ void LR2021Driver::SetMode(const lr20xx_RadioOperatingModes_t OPmode, const SX12
 
     case LR2021_MODE_RX_CONT:
         // 6.3.5 SetRx
-        CHECK("LR2021_RADIO_SET_RX_OC", hal.WriteCommand(LR2021_RADIO_SET_RX_OC, radioNumber));
+        if (RadioBandMod::isLoRa(modulation))
+        {
+            constexpr uint8_t syncTimeout[] {0x00, 0x00};
+            CHECK("LR2021_RADIO_SET_LORA_SYNCH_TIMEOUT_OC",
+                hal.WriteCommand(LR2021_RADIO_SET_LORA_SYNCH_TIMEOUT_OC,
+                    syncTimeout, sizeof(syncTimeout), radioNumber));
+        }
+        {
+            constexpr uint8_t timeout[] {0xFF, 0xFF, 0xFF};
+            CHECK("LR2021_RADIO_SET_RX_OC", hal.WriteCommand(LR2021_RADIO_SET_RX_OC, timeout, sizeof(timeout), radioNumber));
+        }
         break;
 
     case LR2021_MODE_TX:
         // 6.3.6: SetTx
-        CHECK("LR2021_RADIO_SET_TX_OC", hal.WriteCommand(LR2021_RADIO_SET_TX_OC, radioNumber));
+        {
+            constexpr uint8_t timeout[] {0x00, 0x00, 0x00};
+            CHECK("LR2021_RADIO_SET_TX_OC", hal.WriteCommand(LR2021_RADIO_SET_TX_OC, timeout, sizeof(timeout), radioNumber));
+        }
         break;
 
     case LR2021_MODE_CAD:
@@ -640,7 +707,7 @@ void ICACHE_RAM_ATTR LR2021Driver::SetFrequencyReg(const uint32_t freq, const SX
 // 4.1.1 SetDioIrqParams
 void LR2021Driver::SetDioIrqParams(const uint8_t dio)
 {
-    constexpr uint32_t enable = LR2021_IRQ_TX_DONE | LR2021_IRQ_RX_DONE;
+    constexpr uint32_t enable = LR2021_IRQ_TX_DONE | LR2021_IRQ_RX_DONE | LR2021_IRQ_TIMEOUT;
     const uint8_t buf[] {
         dio,
         static_cast<uint8_t>(enable >> 24), static_cast<uint8_t>(enable >> 16), static_cast<uint8_t>(enable >> 8), static_cast<uint8_t>(enable),
@@ -648,19 +715,17 @@ void LR2021Driver::SetDioIrqParams(const uint8_t dio)
     CHECK("LR2021_SYSTEM_SET_DIOIRQPARAMS_OC", hal.WriteCommand(LR2021_SYSTEM_SET_DIOIRQPARAMS_OC, buf, sizeof(buf), SX12XX_Radio_All));
 }
 
-// 3.4.1 GetStatus
+// IRQ status is returned in the six-byte LR2021 SPI status stream.
 uint32_t ICACHE_RAM_ATTR LR2021Driver::GetIrqStatus(const SX12XX_Radio_Number_t radioNumber)
 {
-    uint8_t status[] {
-        LR2021_SYSTEM_CLEAR_IRQ_OC >> 8,
-        LR2021_SYSTEM_CLEAR_IRQ_OC & 0xFF,
-        0xFF,
-        0xFF,
-        0xFF,
-        0xFF,
-    };
-    CHECK("LR2021_SYSTEM_CLEAR_IRQ_OC(Get)", hal.ReadCommand(status, sizeof(status), radioNumber));
-    return status[2] << 24 | status[3] << 16 | status[4] << 8 | status[5];
+    uint8_t status[6] = {0};
+    CHECK("LR2021_GET_IRQ_STATUS", hal.ReadCommand(status, sizeof(status), radioNumber));
+    const uint32_t irqStatus = static_cast<uint32_t>(status[2]) << 24 |
+        static_cast<uint32_t>(status[3]) << 16 |
+        static_cast<uint32_t>(status[4]) << 8 |
+        static_cast<uint32_t>(status[5]);
+    ClearIrqStatus(radioNumber);
+    return irqStatus;
 }
 
 void ICACHE_RAM_ATTR LR2021Driver::ClearIrqStatus(const SX12XX_Radio_Number_t radioNumber)

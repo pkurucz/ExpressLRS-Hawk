@@ -50,7 +50,7 @@ void LR2021Hal::init()
 #ifdef PLATFORM_ESP32
     SPIEx.begin(GPIO_PIN_SCK, GPIO_PIN_MISO, GPIO_PIN_MOSI, GPIO_PIN_NSS); // sck, miso, mosi, ss (ss can be any GPIO)
     gpio_pullup_en((gpio_num_t)GPIO_PIN_MISO);
-    SPIEx.setFrequency(16000000);
+    SPIEx.setFrequency(8000000);
     SPIEx.setHwCs(true);
     if (GPIO_PIN_NSS_2 != UNDEF_PIN)
     {
@@ -101,13 +101,13 @@ void LR2021Hal::reset(const bool bootloader)
             pinMode(GPIO_PIN_RST_2, OUTPUT);
             digitalWrite(GPIO_PIN_RST_2, LOW);
         }
-        delay(1);
+        delay(10);
         digitalWrite(GPIO_PIN_RST, HIGH);
         if (GPIO_PIN_RST_2 != UNDEF_PIN)
         {
             digitalWrite(GPIO_PIN_RST_2, HIGH);
         }
-        delay(300); // LR2021 busy is high for 230ms after reset.  The WaitOnBusy timeout is only 1ms.  So this long delay is required.
+        delay(300); // LR2021 busy is high for 230ms after reset.
         if (bootloader)
         {
             pinMode(GPIO_PIN_BUSY, INPUT);
@@ -169,9 +169,6 @@ uint16_t ICACHE_RAM_ATTR LR2021Hal::ReadCommand(uint8_t *buffer, uint8_t size, S
 bool ICACHE_RAM_ATTR LR2021Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber, uint32_t wtimeoutUS)
 {
     uint32_t startTime = 0;
-#ifdef DEBUG_LOG
-    startTime = micros();
-#endif
 
     while (true)
     {
@@ -195,14 +192,6 @@ bool ICACHE_RAM_ATTR LR2021Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber, ui
             {
                 if (digitalRead(GPIO_PIN_BUSY) == LOW && digitalRead(GPIO_PIN_BUSY_2) == LOW)
                 {
-#ifdef DEBUG_LOG
-                    const uint32_t now = micros();
-                    if (wtimeoutUS != 0 && (now - startTime) > wtimeoutUS)
-                    {
-                        DBGLN("timedout %x %u > %u!", pCommand, now - startTime, wtimeoutUS);
-                        return false;
-                    }
-#endif
                     return true;
                 }
             }
@@ -210,20 +199,11 @@ bool ICACHE_RAM_ATTR LR2021Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber, ui
             {
                 if (digitalRead(GPIO_PIN_BUSY) == LOW)
                 {
-#ifdef DEBUG_LOG
-                    const uint32_t now = micros();
-                    if (wtimeoutUS != 0 && (now - startTime) > wtimeoutUS)
-                    {
-                        DBGLN("timedout %x %u > %u!", pCommand, now - startTime, wtimeoutUS);
-                        return false;
-                    }
-#endif
                     return true;
                 }
             }
         }
         // Use this time to call micros().
-#ifndef DEBUG_LOG
         const uint32_t now = micros();
         if (startTime == 0)
         {
@@ -231,9 +211,9 @@ bool ICACHE_RAM_ATTR LR2021Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber, ui
         }
         if (wtimeoutUS != 0 && (now - startTime) > wtimeoutUS)
         {
+            DBGLN("timedout %x %u > %u!", pCommand, now - startTime, wtimeoutUS);
             return false;
         }
-#endif
     }
 }
 

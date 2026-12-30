@@ -129,6 +129,9 @@ static inline uint16_t FHSSgetSequenceCount()
 // get the initial frequency, which is also the sync channel
 static inline uint32_t FHSSgetInitialFreq()
 {
+#if defined(DEBUG_TX_FIXED_FREQ)
+    return (uint32_t)(((uint64_t)DEBUG_TX_FIXED_FREQ << 18) / 52000000ULL);
+#else
     if (FHSSusePrimaryFreqBand)
     {
         return FHSSconfig->freq_start + (sync_channel * freq_spread / FREQ_SPREAD_SCALE) - FreqCorrection;
@@ -137,6 +140,7 @@ static inline uint32_t FHSSgetInitialFreq()
     {
         return FHSSconfigDualBand->freq_start + (sync_channel_DualBand * freq_spread_DualBand / FREQ_SPREAD_SCALE);
     }
+#endif
 }
 
 // Get the current sequence pointer
@@ -167,6 +171,10 @@ static inline void FHSSsetCurrIndex(const uint8_t value)
 // Advance the pointer to the next hop and return the frequency of that channel
 static inline uint32_t FHSSgetNextFreq()
 {
+#if defined(DEBUG_TX_FIXED_FREQ)
+    FHSSptr = (FHSSptr + 1) % FHSSgetSequenceCount();
+    return (uint32_t)(((uint64_t)DEBUG_TX_FIXED_FREQ << 18) / 52000000ULL);
+#else
     FHSSptr = (FHSSptr + 1) % FHSSgetSequenceCount();
 
     if (FHSSusePrimaryFreqBand)
@@ -177,6 +185,7 @@ static inline uint32_t FHSSgetNextFreq()
     {
         return FHSSconfigDualBand->freq_start + (freq_spread_DualBand * FHSSsequence_DualBand[FHSSptr] / FREQ_SPREAD_SCALE);
     }
+#endif
 }
 
 static inline const char *FHSSgetRegulatoryDomain()

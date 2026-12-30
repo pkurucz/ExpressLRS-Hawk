@@ -3,10 +3,14 @@
 #include "LR2021_hal.h"
 #include "LR2021_Regs.h"
 #include "SPIEx.h"
+#include "logging.h"
 
 extern LR2021Hal hal;
 
 #define LR20XX_PRAM_BASE_ADDRESS ( 0x801000 )
+#define LR20XX_PRAM_MAGIC_ADDRESS ( 0x800FF8 )
+#define LR20XX_PRAM_VERSION_ADDRESS ( 0x800FFC )
+#define LR20XX_PRAM_MAGIC_VALUE ( 0x600DB002 )
 
 uint16_t LR2021Driver::WriteRegMem32(const uint32_t address, const uint32_t* buffer, const uint8_t length, const SX12XX_Radio_Number_t radioNumber)
 {
@@ -53,6 +57,7 @@ uint16_t LR2021Driver::LoadPatchRAM(const SX12XX_Radio_Number_t radioNumber)
         const uint32_t *local_buffer  = pram_lr2021 + ( index_32_word_block * PRAM_CHUNK_SIZE );
         const uint32_t local_address = LR20XX_PRAM_BASE_ADDRESS + ( index_32_word_block * PRAM_CHUNK_SIZE * sizeof(uint32_t) );
         const uint16_t ret = WriteRegMem32(local_address, local_buffer, PRAM_CHUNK_SIZE, radioNumber);
+        DBGLN("LR2021 PRAM chunk %u status=%x", index_32_word_block, ret);
         if ((ret & 0x400) != 0x400) return ret;
     }
 
@@ -68,4 +73,44 @@ uint16_t LR2021Driver::LoadPatchRAM(const SX12XX_Radio_Number_t radioNumber)
 
     constexpr uint8_t enable = 0;
     return hal.WriteCommand(LR2021_PATCH_ENABLE_PRAM_OC, &enable, 1, radioNumber, 10000);
+}
+
+bool LR2021Driver::VerifyPatchRAM(const SX12XX_Radio_Number_t radioNumber)
+{
+    constexpr uint16_t READ_REGMEM32 = 0x0106;
+    auto readWord = [&](uint32_t address, uint32_t *value) {
+        const uint8_t request[] {
+            static_cast<uint8_t>(address >> 16),
+            static_cast<uint8_t>(address >> 8),
+            static_cast<uint8_t>(address),
+            1,
+        };
+        if ((hal.WriteCommand(READ_REGMEM32, request, sizeof(request), radioNumber, 10000) & 0x400) != 0x400)
+        {
+            return false;
+        }
+
+        uint8_t response[6] {};
+        hal.ReadCommand(response, sizeof(response), radioNumber);
+        *value = (static_cast<uint32_t>(response[2]) << 24) |
+                 (static_cast<uint32_t>(response[3]) << 16) |
+                 (static_cast<uint32_t>(response[4]) << 8) |
+                 static_cast<uint32_t>(response[5]);
+        return true;
+    };
+
+    uint32_t magic = 0;
+    uint32_t version = 0;
+    if (!readWord(LR20XX_PRAM_MAGIC_ADDRESS, &magic) ||
+        !readWord(LR20XX_PRAM_VERSION_ADDRESS, &version) ||
+        magic != LR20XX_PRAM_MAGIC_VALUE ||
+        version != pram_lr2021[1])
+    {
+        DBGLN("LR2021 PRAM verification failed magic=%x version=%x expected=%x", magic, version, pram_lr2021[1]);
+        return false;
+    }
+
+    DBGLN("LR2021 PRAM verified magic=%x type=%x version=%x",
+        magic, (version >> 16) & 0xFF, (version >> 8) & 0xFF);
+    return true;
 }

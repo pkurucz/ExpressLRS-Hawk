@@ -561,7 +561,6 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
     {
         Radio.TXnb((uint8_t*)&otaPktGemini, sendGeminiBuffer, (uint8_t*)&otaPkt, transmittingRadio);
     }
-
     if (transmittingRadio == SX12XX_Radio_NONE)
     {
         // No packet will be sent due to LBT / Telem forced off.
@@ -2101,7 +2100,6 @@ void loop()
 #endif
 {
     unsigned long now = millis();
-
     if (DataUlReceiver.HasFinishedData())
     {
         DataUlReceiveComplete();

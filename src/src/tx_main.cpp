@@ -224,10 +224,20 @@ void ICACHE_RAM_ATTR ProcessOtaDataDl(uint8_t pi1, uint8_t pi2, uint8_t *data1, 
   }
 }
 
+#if defined(DEBUG_NOMAD_LONG_BENCH)
+static volatile uint32_t benchGoodDownlink = 0;
+static volatile uint32_t benchHardwareCrcErrors = 0;
+static volatile uint32_t benchOtaCrcErrors = 0;
+static volatile uint32_t benchTxPackets = 0;
+#endif
+
 static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status const status)
 {
   if (status != SX12xxDriverCommon::SX12XX_RX_OK)
   {
+#if defined(DEBUG_NOMAD_LONG_BENCH)
+    ++benchHardwareCrcErrors;
+#endif
     DBGLN("TLM HW CRC error");
     return false;
   }
@@ -237,10 +247,16 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
 
   if (!OtaValidatePacketCrc(otaPktPtr))
   {
+#if defined(DEBUG_NOMAD_LONG_BENCH)
+    ++benchOtaCrcErrors;
+#endif
     DBGLN("TLM crc error");
     return false;
   }
 
+#if defined(DEBUG_NOMAD_LONG_BENCH)
+  ++benchGoodDownlink;
+#endif
   LastTLMpacketRecv_Ms = millis();
   LqTQly.add();
 
@@ -847,6 +863,10 @@ void ICACHE_RAM_ATTR TXdoneISR()
     return; // Already finished transmission and do not call HandleFHSS() a second time, which may hop the frequency!
   }
 
+#if defined(DEBUG_NOMAD_LONG_BENCH)
+  ++benchTxPackets;
+#endif
+
   if (connectionState != awaitingModelId)
   {
     const uint8_t modResult = (OtaNonce + 1) % ExpressLRS_currAirRate_Modparams->FHSShopInterval;
@@ -1445,6 +1465,9 @@ void setup()
       DynamicPower_Init();
 
       // Set the pkt rate, TLM ratio, and power from the stored eeprom values
+#if defined(DEBUG_NOMAD_LONG_BENCH)
+      config.SetTlm(TLM_RATIO_1_2);
+#endif
       ChangeRadioParams();
 
       LbtCcaTimerStart();
@@ -1473,10 +1496,172 @@ void setup()
   }
 }
 
+#if defined(DEBUG_NOMAD_LONG_BENCH)
+static void benchLongRun(uint32_t now)
+{
+  struct BenchMode
+  {
+    uint8_t rate;
+    const char *name;
+    uint32_t packetsPerSecond;
+  };
+  static constexpr BenchMode modes[] = {
+    {0, "900-GFSK-1000", 1000},
+    {1, "900-LoRa-250", 250},
+    {2, "900-LoRa-200-fullres", 200},
+    {3, "900-LoRa-200", 200},
+    {4, "900-LoRa-100-fullres", 100},
+    {5, "900-LoRa-100", 100},
+    {6, "900-LoRa-50", 50},
+    {7, "900-LoRa-25", 25},
+    {8, "900-LoRa-50-DVDA", 50},
+    {9, "2400-GFSK-1000", 1000},
+    {10, "2400-GFSK-500-DVDA", 500},
+    {11, "2400-GFSK-250-DVDA", 250},
+    {12, "2400-LoRa-500", 500},
+    {13, "2400-LoRa-333-fullres", 333},
+    {14, "2400-LoRa-250", 250},
+    {15, "2400-LoRa-150", 150},
+    {16, "2400-LoRa-100-fullres", 100},
+    {17, "2400-LoRa-50", 50},
+  };
+  static constexpr uint32_t phaseConnectedMs = 600000;
+  static uint8_t phase = 0;
+  static bool started = false;
+  static bool complete = false;
+  static uint32_t lastUpdate = 0;
+  static uint32_t connectedMs = 0;
+  static uint32_t lastReport = 0;
+
+  if (TxUSB->available())
+  {
+    const int command = TxUSB->read();
+    if (command == 'x')
+    {
+      UARTdisconnected();
+      complete = true;
+      TxUSB->println("NOMAD_BENCH_STOPPED");
+      return;
+    }
+
+    int selectedPhase = -1;
+    if (command >= '0' && command <= '9')
+    {
+      selectedPhase = command - '0';
+    }
+    else if (command >= 'A' && command <= 'Z')
+    {
+      selectedPhase = 10 + command - 'A';
+    }
+    if (selectedPhase >= 0 && selectedPhase < static_cast<int>(ARRAY_SIZE(modes) * 2))
+    {
+      const int selectedMode = selectedPhase / 2;
+      const int selectedPath = selectedPhase % 2;
+      UARTdisconnected();
+      config.SetRate(modes[selectedMode].rate);
+      config.SetAntennaMode(selectedPath ?
+        TX_RADIO_MODE_ANT_2 : TX_RADIO_MODE_ANT_1);
+      config.SetTlm(TLM_RATIO_1_2);
+      config.Commit();
+      TxUSB->printf("NOMAD_BENCH_SELECTED phase=%u mode=%s rate=%u path=%u\r\n",
+        selectedPhase, modes[selectedMode].name,
+        modes[selectedMode].rate, selectedPath + 1);
+      TxUSB->flush();
+      delay(50);
+      ESP.restart();
+    }
+  }
+
+  if (complete)
+  {
+    return;
+  }
+
+  if (!started)
+  {
+    for (uint8_t index = 0; index < ARRAY_SIZE(modes); ++index)
+    {
+      if (config.GetRate() == modes[index].rate)
+      {
+        phase = index * 2 + (config.GetAntennaMode() == TX_RADIO_MODE_ANT_2);
+        break;
+      }
+    }
+    started = true;
+    lastUpdate = now;
+    lastReport = now;
+    TxUSB->printf("NOMAD_BENCH_PHASE_START phase=%u mode=%s rate=%u path=%u target_connected_ms=%lu\r\n",
+      phase, modes[phase / 2].name, modes[phase / 2].rate, (phase % 2) + 1,
+      phaseConnectedMs);
+  }
+
+  const uint32_t elapsed = now - lastUpdate;
+  lastUpdate = now;
+  if (connectionState == connected)
+  {
+    connectedMs += elapsed;
+  }
+
+  if (now - lastReport >= 1000)
+  {
+    lastReport = now;
+    const auto &r1 = Radio.rxSignalStats[0];
+    const auto &r2 = Radio.rxSignalStats[1];
+    const float rssi1 = r1.irq_count ? static_cast<float>(r1.rssi_sum) / r1.irq_count : 0;
+    const float rssi2 = r2.irq_count ? static_cast<float>(r2.rssi_sum) / r2.irq_count : 0;
+    TxUSB->printf(
+      "NOMAD_BENCH phase=%u mode=%s rate=%u path=%u state=%u connected_ms=%lu "
+      "good=%lu hw_crc=%lu ota_crc=%lu tx_packets=%lu "
+      "r1_tx=%u r1_rx=%u r1_rssi=%.2f r1_fail=%u r1_snr=%.2f "
+      "r2_tx=%u r2_rx=%u r2_rssi=%.2f r2_fail=%u r2_snr=%.2f "
+      "power_current=%u power_config=%u dynamic=%u linkstats_rssi=%d\r\n",
+      phase, modes[phase / 2].name, modes[phase / 2].rate, (phase % 2) + 1,
+      connectionState, connectedMs,
+      benchGoodDownlink, benchHardwareCrcErrors, benchOtaCrcErrors, benchTxPackets,
+      r1.telem_count, r1.irq_count, rssi1, r1.fail_count,
+      r1.irq_count ? static_cast<float>(r1.snr_sum) / r1.irq_count / RADIO_SNR_SCALE : 0,
+      r2.telem_count, r2.irq_count, rssi2, r2.fail_count,
+      r2.irq_count ? static_cast<float>(r2.snr_sum) / r2.irq_count / RADIO_SNR_SCALE : 0,
+      static_cast<uint8_t>(POWERMGNT::currPower()), config.GetPower(),
+      config.GetDynamicPower(),
+      linkStats.active_antenna ? linkStats.uplink_RSSI_2 : linkStats.uplink_RSSI_1);
+
+    for (auto &stats : Radio.rxSignalStats)
+    {
+      stats.irq_count = 0;
+      stats.telem_count = 0;
+      stats.rssi_sum = 0;
+      stats.snr_sum = 0;
+      stats.snr_max = INT8_MIN;
+      stats.fail_count = 0;
+    }
+    Radio.irq_count_or = 0;
+    Radio.irq_count_both = 0;
+  }
+
+  if (connectedMs < phaseConnectedMs)
+  {
+    return;
+  }
+
+  TxUSB->printf(
+    "NOMAD_BENCH_PHASE_END phase=%u mode=%s rate=%u path=%u connected_ms=%lu good=%lu "
+    "hw_crc=%lu ota_crc=%lu tx_packets=%lu\r\n",
+    phase, modes[phase / 2].name, modes[phase / 2].rate, (phase % 2) + 1, connectedMs,
+    benchGoodDownlink, benchHardwareCrcErrors, benchOtaCrcErrors, benchTxPackets);
+
+  UARTdisconnected();
+  complete = true;
+  TxUSB->println("NOMAD_BENCH_COMPLETE");
+}
+#endif
+
 void loop()
 {
   uint32_t now = millis();
-
+#if defined(DEBUG_NOMAD_LONG_BENCH)
+  benchLongRun(now);
+#endif
   HandleUARTout(); // Only used for non-CRSF output
 
   #if defined(USE_BLE_JOYSTICK)
