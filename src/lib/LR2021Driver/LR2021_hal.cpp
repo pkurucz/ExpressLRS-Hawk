@@ -169,6 +169,9 @@ uint16_t ICACHE_RAM_ATTR LR2021Hal::ReadCommand(uint8_t *buffer, uint8_t size, S
 bool ICACHE_RAM_ATTR LR2021Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber, uint32_t wtimeoutUS)
 {
     uint32_t startTime = 0;
+#ifdef DEBUG_LOG
+    startTime = micros();
+#endif
 
     while (true)
     {
@@ -192,6 +195,14 @@ bool ICACHE_RAM_ATTR LR2021Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber, ui
             {
                 if (digitalRead(GPIO_PIN_BUSY) == LOW && digitalRead(GPIO_PIN_BUSY_2) == LOW)
                 {
+#ifdef DEBUG_LOG
+                    const uint32_t now = micros();
+                    if (wtimeoutUS != 0 && (now - startTime) > wtimeoutUS)
+                    {
+                        DBGLN("timedout %x %u > %u!", pCommand, now - startTime, wtimeoutUS);
+                        return false;
+                    }
+#endif
                     return true;
                 }
             }
@@ -199,11 +210,20 @@ bool ICACHE_RAM_ATTR LR2021Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber, ui
             {
                 if (digitalRead(GPIO_PIN_BUSY) == LOW)
                 {
+#ifdef DEBUG_LOG
+                    const uint32_t now = micros();
+                    if (wtimeoutUS != 0 && (now - startTime) > wtimeoutUS)
+                    {
+                        DBGLN("timedout %x %u > %u!", pCommand, now - startTime, wtimeoutUS);
+                        return false;
+                    }
+#endif
                     return true;
                 }
             }
         }
         // Use this time to call micros().
+#ifndef DEBUG_LOG
         const uint32_t now = micros();
         if (startTime == 0)
         {
@@ -211,7 +231,6 @@ bool ICACHE_RAM_ATTR LR2021Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber, ui
         }
         if (wtimeoutUS != 0 && (now - startTime) > wtimeoutUS)
         {
-            DBGLN("timedout %x %u > %u!", pCommand, now - startTime, wtimeoutUS);
             return false;
         }
 #else

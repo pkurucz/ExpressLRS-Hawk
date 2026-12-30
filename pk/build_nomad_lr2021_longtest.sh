@@ -32,6 +32,18 @@ rsync -a \
   --exclude='*.sync-conflict-*' \
   "$ROOT/src/" "$TMP/"
 
+if [[ -d "$ROOT/src/.pio/libdeps" ]]; then
+  mkdir -p "$TMP/.pio/libdeps"
+  for environment in \
+    Unified_ESP32_LR1121_TX_via_UART \
+    Unified_G_NiceRF_LR2021_ESP32S3_RX_via_UART
+  do
+    if [[ -d "$ROOT/src/.pio/libdeps/$environment" ]]; then
+      cp -a "$ROOT/src/.pio/libdeps/$environment" "$TMP/.pio/libdeps/"
+    fi
+  done
+fi
+
 pushd "$TMP" >/dev/null
 ELRS_UNIFIED_CONFIG="radiomaster.tx_dual.nomad" \
 PLATFORMIO_BUILD_FLAGS="-DDEBUG_NOMAD_LONG_BENCH=1 -DDEBUG_TX_FREERUN -DDEBUG_LOG -DDEBUG_RCVR_SIGNAL_STATS" \

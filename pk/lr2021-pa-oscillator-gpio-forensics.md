@@ -100,6 +100,18 @@ The approximately −29 dBm LR2021 RSSI values for GFSK 500/250 DVDA path 1 shou
 - The long run also shows a transient: F1000 path 1 starts near −29 dBm and settles toward −50 dBm, while both DVDA modes remain near −29 dBm. Combined with identical TX power state, this strongly points to LR2021 duplicate-burst RSSI/status/AGC behavior, or the receiver measuring a different stage of repeated-send processing—not to a 20 dB transmitter-power change.
 - Before using DVDA GFSK RSSI for power/path comparison, capture the raw LR2021 `rssi_avg`, `rssi_sync`, flag-byte LSB and LQI for F1000 and DVDA, and optionally compare actual burst power on the Pluto. The packet-valid/loss result remains usable; the current absolute GFSK RSSI values are not.
 
+### 900 MHz 200-packet/s upstream retest (2026-12-29)
+
+The branch was rebased from its 2026-11-26 ExpressLRS upstream baseline to upstream `4d7e86cb` (2026-12-28). Only two post-baseline LR2021-driver commits exist: `dab8c8d9`/PR #3930 and `be98fdfa`. Neither mentions 200 Hz or 5 ms. The related 900 MHz state transition change is upstream PR #3899 (`911ebbd4`): `LR1121Driver::TXnb()` now enters `LR1121_MODE_FS` before TX because starting FSK TX directly from continuous RX occasionally produced only a preamble and an early TX_DONE. The change is unconditional in `TXnb()`, so it also affects LoRa.
+
+Before the update, NOPA 900 MHz LoRa 200 full-res, LoRa 200 and LoRa 50-DVDA did not acquire on either tested Nomad path. After the upstream rebase:
+
+- LoRa 200 full-res locked and completed a 130-second check with 105 one-second UUT RSSI samples at −59.16 ± 0.03 dBm.
+- LoRa 200 locked and completed a 130-second check with 124 samples at −59.38 ± 0.20 dBm.
+- LoRa 50-DVDA locked and completed a 130-second check with 126 samples at −41.90 ± 0.05 dBm.
+
+All three started from clean selection/reboot. This is a material pre/post difference and strongly implicates the LR1121 RX-to-TX state transition rather than the NOPA 900 RF path. The exact 5 ms mode failure was not publicly reported as LR2021-specific, but PR #3899 fixes a TX-state race with a documented K1000 FSK failure rate before upstream; it is the only newer radio-state fix that can explain the 900 MHz acquisition change. The 50-DVDA test is LoRa, so its −41.9 dBm value is not affected by the FSK RSSI decoder caveat; it should still be checked against configured power and raw LoRa packet status.
+
 ## NOPA dual-band Nomad run (2026-12-29)
 
 - The same restart-per-phase automation was extended to the NOPA LR2021 UUT and all shared 900 MHz + 2.4 GHz ExpressLRS rates. It attempted 36 phases: 18 rate/band combinations × two Nomad TX paths. NOPA NVS was erased once before the run to remove stale 2.4 GHz rate-lock state. The test image has both NOPA 900 and 2.4 output tables enabled at +4 nominal chip drive.
