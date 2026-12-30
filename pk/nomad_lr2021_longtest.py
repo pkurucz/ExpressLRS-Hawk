@@ -223,6 +223,7 @@ def main():
     parser.add_argument("--nomad-baud", type=int, default=460800)
     parser.add_argument("--uut-baud", type=int, default=460800)
     parser.add_argument("--start-phase", type=int, default=0)
+    parser.add_argument("--phase-list", type=str)
     parser.add_argument("--no-connect-timeout-s", type=float, default=120)
     args = parser.parse_args()
 
@@ -233,12 +234,25 @@ def main():
     uut_log = (output / "uut.raw.log").open("w", buffering=1)
     summary_path = output / "summary.json"
     phases = [blank_phase(index) for index in range(len(MODES))]
-    if not 0 <= args.start_phase < len(MODES):
+    if args.phase_list:
+        try:
+            run_order = [int(value) for value in args.phase_list.split(",")]
+        except ValueError:
+            parser.error("--phase-list must be comma-separated integers")
+    else:
+        run_order = list(range(args.start_phase, len(phases)))
+    if not run_order or any(not 0 <= phase < len(MODES) for phase in run_order):
+        parser.error(f"selected phases must be between 0 and {len(MODES) - 1}")
+    if len(set(run_order)) != len(run_order):
+        parser.error("--phase-list cannot contain duplicates")
+    selected = set(run_order)
+    for index, phase in enumerate(phases):
+        if index not in selected:
+            phase["complete"] = True
+            phase["skipped"] = True
+    if not args.phase_list and not 0 <= args.start_phase < len(MODES):
         parser.error(f"--start-phase must be between 0 and {len(MODES) - 1}")
-    for phase in phases[:args.start_phase]:
-        phase["complete"] = True
-        phase["skipped"] = True
-    current = args.start_phase
+    current = run_order[0]
     stopped = False
 
     nomad = serial.Serial(args.nomad_port, args.nomad_baud, timeout=0)
@@ -264,7 +278,7 @@ def main():
     try:
         selection_pending = None
         time.sleep(3)
-        select_phase(nomad, args.start_phase)
+        select_phase(nomad, run_order[0])
         selected_at = time.monotonic()
         last_connected_progress = 0
         last_progress_at = selected_at
@@ -290,8 +304,12 @@ def main():
                             phases[finished]["connected_ms"],
                             int(phase_match[2]))
                         next_phase = finished + 1
-                        if next_phase < len(phases):
+                        try:
+                            next_index = run_order.index(finished) + 1
+                            next_phase = run_order[next_index]
                             selection_pending = next_phase
+                        except (ValueError, IndexError):
+                            pass
                 record = parse_nomad(text)
                 if record:
                     current = record["phase"]
@@ -337,9 +355,11 @@ def main():
                     f"NO_CONNECTED_PROGRESS_{args.no_connect_timeout_s:g}s")
                 summary_path.write_text(json.dumps(
                     [finalize(dict(phase)) for phase in phases], indent=2))
-                next_phase = current + 1
-                if next_phase < len(phases):
-                    selection_pending = next_phase
+                try:
+                    next_index = run_order.index(current) + 1
+                    selection_pending = run_order[next_index]
+                except (ValueError, IndexError):
+                    pass
             time.sleep(0.01)
     finally:
         try:
