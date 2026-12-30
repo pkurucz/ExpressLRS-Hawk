@@ -104,13 +104,13 @@ The approximately −29 dBm LR2021 RSSI values for GFSK 500/250 DVDA path 1 shou
 
 The branch was rebased from its 2026-11-26 ExpressLRS upstream baseline to upstream `4d7e86cb` (2026-12-28). Only two post-baseline LR2021-driver commits exist: `dab8c8d9`/PR #3930 and `be98fdfa`. Neither mentions 200 Hz or 5 ms. The related 900 MHz state transition change is upstream PR #3899 (`911ebbd4`): `LR1121Driver::TXnb()` now enters `LR1121_MODE_FS` before TX because starting FSK TX directly from continuous RX occasionally produced only a preamble and an early TX_DONE. The change is unconditional in `TXnb()`, so it also affects LoRa.
 
-Before the update, NOPA 900 MHz LoRa 200 full-res, LoRa 200 and LoRa 50-DVDA did not acquire on either tested Nomad path. After the upstream rebase:
+Before the update, NOPA 900 MHz LoRa 200 full-res, LoRa 200 and LoRa 50-DVDA did not acquire reliably on either tested Nomad path. After the upstream rebase and a full clean-NVS rerun:
 
-- LoRa 200 full-res locked and completed a 130-second check with 105 one-second UUT RSSI samples at −59.16 ± 0.03 dBm.
-- LoRa 200 locked and completed a 130-second check with 124 samples at −59.38 ± 0.20 dBm.
-- LoRa 50-DVDA locked and completed a 130-second check with 126 samples at −41.90 ± 0.05 dBm.
+- LoRa 200 full-res still failed to acquire within 120 seconds.
+- LoRa 200 completed 600,000 connected ms: 60,000 Nomad transmissions, 60,065 UUT receive samples, 59,938 valid Nomad downlink packets, 5 OTA-CRC failures and zero measured uplink loss.
+- LoRa 50-DVDA completed 600,000 connected ms: 60,000 Nomad transmissions, 59,961 UUT receive samples, 59,938 valid Nomad downlink packets, 39 uplink misses and 4 OTA-CRC failures.
 
-All three started from clean selection/reboot. This is a material pre/post difference and strongly implicates the LR1121 RX-to-TX state transition rather than the NOPA 900 RF path. The exact 5 ms mode failure was not publicly reported as LR2021-specific, but PR #3899 fixes a TX-state race with a documented K1000 FSK failure rate before upstream; it is the only newer radio-state fix that can explain the 900 MHz acquisition change. The 50-DVDA test is LoRa, so its −41.9 dBm value is not affected by the FSK RSSI decoder caveat; it should still be checked against configured power and raw LoRa packet status.
+This narrows the remaining no-link case to the 5 ms, 8-channel/full-res payload. The latest upstream RX→FS→TX state fix materially improves LoRa 200 and LoRa DVDA acquisition, but it does not make 200 full-res work in this setup. PR #3899 is the only newer radio-state commit that plausibly explains the recovery. ExpressLRS configures GFSK/LoRa modem CRC off (`src/lib/LR1121Driver/LR1121.cpp`, `src/lib/LR2021Driver/LR2021.cpp`), so `nomad_ota_crc_errors` is the only end-to-end payload-integrity failure detector in these modes; the zero `hw_crc` counter is expected, not independent corroboration.
 
 ## NOPA dual-band Nomad run (2026-12-29)
 
